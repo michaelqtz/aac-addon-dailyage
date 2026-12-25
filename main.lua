@@ -87,6 +87,12 @@ local quests = {
 local dailyAgeWindow
 
 local function getCompletionForQuest(questId)
+    if type(questId) == "table" then
+        for _, id in ipairs(questId) do
+            if api.Quest:IsCompleted(id) then return true end
+        end
+        return false
+    end
     return api.Quest:IsCompleted(questId)
 end 
 
@@ -101,6 +107,7 @@ local function countCompletedQuests(questIds)
 end 
 
 local function colorizeByCompletionCount(textLabel, completedCount, totalCount)
+    if type(completedCount) == "boolean" then completedCount = completedCount and 1 or 0 end
     -- api.Log:Info(tostring(textLabel:GetText()))
     if completedCount == totalCount then 
         ApplyTextColor(textLabel, FONT_COLOR.GREEN)
