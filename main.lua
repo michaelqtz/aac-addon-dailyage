@@ -87,6 +87,12 @@ local quests = {
 local dailyAgeWindow
 
 local function getCompletionForQuest(questId)
+    if type(questId) == "table" then
+        for _, id in ipairs(questId) do
+            if api.Quest:IsCompleted(id) then return true end
+        end
+        return false
+    end
     return api.Quest:IsCompleted(questId)
 end 
 
@@ -101,6 +107,7 @@ local function countCompletedQuests(questIds)
 end 
 
 local function colorizeByCompletionCount(textLabel, completedCount, totalCount)
+    if type(completedCount) == "boolean" then completedCount = completedCount and 1 or 0 end
     -- api.Log:Info(tostring(textLabel:GetText()))
     if completedCount == totalCount then 
         ApplyTextColor(textLabel, FONT_COLOR.GREEN)
@@ -184,7 +191,9 @@ end
 
 local clockTimer = 0
 local clockResetTime = 1000
+local updateEvents
 local function OnUpdate(dt)
+    if updateEvents then updateEvents(dt) end
     if dailyAgeWindow:IsVisible() then 
         local questList = dailyAgeWindow.questListWindow.tab.window[2].questScrollList
         questList:UpdateView()
@@ -723,6 +732,153 @@ local function CreateSearchWindow(wndParent)
 	questSearchTextEdit:SetHandler("OnTextChanged", questSearchTextEdit.OnTextChanged)
 end 
 
+local function readClock()
+    local value = api.Time:GetLocalTime()
+    if type(value) == "table" then
+        value = value.timestamp or value.epoch or (os and os.time and os.time())
+    end
+    local now = value
+    local am, hour, minute = api.Time:GetGameTime()
+    if type(am) == "table" then
+        am, hour, minute = am.isAm, am.hour, am.minute or am.min
+    end
+    hour, minute = tonumber(hour), tonumber(minute)
+    if not hour or not minute then return now end
+    if type(am) == "boolean" then hour = hour % 12 + (am and 0 or 12) end
+    return now, hour * 60 + minute
+end
+
+local function createEventPanel(parent, settings)
+    local events = require("dailyage/events")
+    local panel = parent:CreateChildWidget("emptywidget", "eventPanel", 0, true)
+    if settings.eventX and settings.eventY then
+        panel:AddAnchor("TOPLEFT", "UIParent", settings.eventX, settings.eventY)
+    else
+        panel:AddAnchor("TOPRIGHT", "UIParent", -20, 180)
+    end
+    local bg = panel:CreateColorDrawable(0.03, 0.06, 0.09, 0.78, "background")
+    bg:AddAnchor("TOPLEFT", panel, 0, 0)
+    bg:AddAnchor("BOTTOMRIGHT", panel, 0, 0)
+    bg:Show(true)
+
+    local function button(id, caption, x, width)
+        local btn = panel:CreateChildWidget("button", id, 0, true)
+        btn:SetExtent(width, 24)
+        btn:AddAnchor("TOPLEFT", panel, x, 0)
+        btn:SetText(caption)
+        btn.style:SetFontSize(14)
+        btn:SetTextColor(1, 0.82, 0.48, 1)
+        btn:SetHighlightTextColor(1, 1, 1, 1)
+        btn:Show(true)
+        return btn
+    end
+    local header = button("eventHeader", "DailyAge   /   Next events", 0, 236)
+    header:EnableDrag(true)
+    header:SetHandler("OnDragStart", function()
+        panel:StartMoving()
+    end)
+    header:SetHandler("OnDragStop", function()
+        panel:StopMovingOrSizing()
+        settings.eventX, settings.eventY = panel:GetOffset()
+        api.SaveSettings()
+    end)
+
+    local function label(id, x, y, width, align)
+        local item = panel:CreateChildWidget("label", id, 0, true)
+        item:AddAnchor("TOPLEFT", panel, x, y)
+        item:SetExtent(width, 20)
+        item.style:SetFontSize(12)
+        item.style:SetAlign(align)
+        ApplyTextColor(item, FONT_COLOR.WHITE)
+        return item
+    end
+    local names, times = {}, {}
+    for i = 1, events.count do
+        local y = 24 + (i - 1) * 20
+        names[i] = label("eventName" .. i, 8, y, 195, ALIGN.LEFT)
+        times[i] = label("eventTime" .. i, 204, y, 80, ALIGN.RIGHT)
+    end
+    local count = settings.eventRows or 5
+    local elapsed, lastMinute, changedAt = 0
+    local function refresh()
+        local epoch, minute = readClock()
+        local day, now = events.splitEpoch(epoch)
+        if minute ~= lastMinute or not changedAt then
+            lastMinute, changedAt = minute, now
+        end
+        local rows = now and events.upcoming(day, now, minute, math.min(9, (now - changedAt) % 86400))
+            or {{name = "Clock unavailable"}}
+        local visible = math.min(count, #rows)
+        panel:SetExtent(292, 28 + visible * 20)
+        for i = 1, events.count do
+            names[i]:Show(i <= visible)
+            times[i]:Show(i <= visible)
+            if i <= visible then
+                names[i]:SetText(rows[i].name)
+                local s = rows[i].seconds
+                times[i]:SetText(s and string.format("%02d:%02d:%02d",
+                    math.floor(s / 3600), math.floor(s / 60) % 60, s % 60) or "")
+            end
+        end
+    end
+    local function resize(delta)
+        count = math.max(0, math.min(events.count, count + delta))
+        settings.eventRows = count
+        api.SaveSettings()
+        refresh()
+    end
+    button("eventLess", "-", 236, 28):SetHandler("OnClick", function() resize(-1) end)
+    button("eventMore", "+", 264, 28):SetHandler("OnClick", function() resize(1) end)
+    local window = parent.questListWindow
+    local toggle = api.Interface:CreateWidget("checkbutton", "dailyAgeEventToggle", window)
+    toggle:SetExtent(18, 17)
+    toggle:AddAnchor("TOPRIGHT", window, -142, 60)
+    local function background(x, y)
+        local bg = toggle:CreateImageDrawable("ui/button/check_button.dds", "background")
+        bg:SetExtent(18, 17)
+        bg:AddAnchor("CENTER", toggle, 0, 0)
+        bg:SetCoords(x, y, 18, 17)
+        return bg
+    end
+    toggle:SetNormalBackground(background(0, 0))
+    toggle:SetHighlightBackground(background(0, 0))
+    toggle:SetPushedBackground(background(0, 0))
+    toggle:SetCheckedBackground(background(18, 0))
+    local caption = window:CreateChildWidget("button", "eventToggleLabel", 0, true)
+    caption:AddAnchor("LEFT", toggle, "RIGHT", 3, 0)
+    caption:SetExtent(112, 20)
+    caption.style:SetFontSize(13)
+    caption.style:SetAlign(ALIGN.LEFT)
+    caption:SetText("Show event timers")
+    caption:SetTextColor(0.35, 0.19, 0.04, 1)
+    caption:SetHighlightTextColor(0.65, 0.33, 0.04, 1)
+    caption:Show(true)
+
+    local function applyVisibility()
+        panel:Show(settings.showEvents ~= false)
+        if settings.showEvents ~= false then refresh() end
+    end
+    toggle:SetChecked(settings.showEvents ~= false)
+    toggle:Show(true)
+    toggle:SetHandler("OnCheckChanged", function(self)
+        settings.showEvents = self:GetChecked()
+        applyVisibility()
+        api.SaveSettings()
+    end)
+    caption:SetHandler("OnClick", function()
+        toggle:SetChecked(not toggle:GetChecked())
+    end)
+    applyVisibility()
+    return function(dt)
+        if settings.showEvents == false then return end
+        elapsed = elapsed + dt
+        if elapsed >= 1000 and count > 0 then
+            elapsed = elapsed % 1000
+            refresh()
+        end
+    end
+end
+
 local function OnLoad()
 	local settings = api.GetSettings("dailyage")
 
@@ -862,6 +1018,7 @@ local function OnLoad()
 
     updateCompletedQuestLabels() --> Fill quest labels
     dailyAgeWindow:Show(true)
+    updateEvents = createEventPanel(dailyAgeWindow, settings)
 
     api.Log:Info("[DailyAge] Successfully loaded. Please find the DailyAge button in the top right of your screen. Shift + drag it to move it.")
     api.On("UPDATE", OnUpdate)
@@ -869,6 +1026,7 @@ local function OnLoad()
 end
 
 local function OnUnload()
+    updateEvents = nil
 	api.On("UPDATE", function() return end)
 	if dailyAgeWindow ~= nil then 
         dailyAgeWindow:Show(false)
